@@ -132,8 +132,11 @@ or keep `--batch-size 1`.
 ## Tried and not worth it (on an M1)
 
 - **Neural Engine (Core ML):** based on [fast-melroformer](https://github.com/aipdv/fast-melroformer), which runs a
-  Mel-Band RoFormer's transformer on the Neural Engine. One transformer layer converted to Core ML, 16-bit. Time transformer:
-  Neural Engine 0.457 s vs MLX 16-bit 0.194 s per chunk; band transformer: 0.112 s vs 0.113 s. Also
+  Mel-Band RoFormer's transformer on the Neural Engine (measured there on an M3). Measured here on
+  **BS-RoFormer SW 6 stems**: the first time transformer and the first band transformer of the
+  checkpoint were each converted to Core ML in 16-bit and timed on the M1, against the same layer in
+  MLX 16-bit. Time transformer: Neural Engine 0.457 s vs MLX 16-bit 0.194 s per chunk; band
+  transformer: 0.112 s vs 0.113 s. Also
   less precise (−51 dB vs −68 dB). Newer chips (M2–M4) have much faster Neural Engines, so this may be
   different there.
 - **Folding the attention gates into the q/k/v matrix product:** same output, no speed gain
