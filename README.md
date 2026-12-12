@@ -1,8 +1,8 @@
 # MLX separation experiments
 
 `run_bs_roformer_mlx.py` runs **BS-RoFormer** and **Mel-Band RoFormer** music source separation models
-on Apple Silicon with Apple's [MLX](https://github.com/ml-explore/mlx) framework. It uses the
-checkpoints published in format of a `.ckpt` plus its `.yaml`): vocals / instrumental, multi-stem (e.g. BS-RoFormer SW 6 stems),
+on Apple Silicon with Apple's [MLX](https://github.com/ml-explore/mlx) framework. It uses checkpoints
+in the `.ckpt` + `.yaml` format: vocals / instrumental, multi-stem (e.g. BS-RoFormer SW 6 stems),
 de-reverb, denoise and other RoFormer models.
 
 It is one self-contained Python file. On an M1 MacBook Pro it is **1.5–1.8x faster than PyTorch on the
