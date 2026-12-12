@@ -137,15 +137,29 @@ or keep `--batch-size 1`.
   checkpoint were each converted to Core ML in 16-bit and timed on the M1, against the same layer in
   MLX 16-bit. Time transformer: Neural Engine 0.457 s vs MLX 16-bit 0.194 s per chunk; band
   transformer: 0.112 s vs 0.113 s. Also
-  less precise (−51 dB vs −68 dB). Newer chips (M2–M4) have much faster Neural Engines, so this may be
-  different there. **If you have an M2, M3 or M4 Mac, this is worth testing:** time one RoFormer
-  transformer layer on the Neural Engine against MLX 16-bit (as described above). If the Neural
-  Engine is clearly faster on your chip, a Neural Engine version (as in fast-melroformer) could pay off;
-  results are welcome as an issue or pull request.
+  less precise (−51 dB vs −68 dB). Newer chips (M2 and newer, up to M5) have much faster Neural Engines, so this
+  may be different there. **If you have an M2 or newer Mac, this is worth testing** with `ane_probe.py`
+  (see below). If the Neural Engine is clearly faster on your chip, a Neural Engine version (as in
+  fast-melroformer) could pay off; results are welcome as an issue or pull request.
 - **Folding the attention gates into the q/k/v matrix product:** same output, no speed gain
   (`mx.compile` already merges those steps).
 - **16-bit is fine for RoFormers but not for every model:** a hybrid drum separation model (RoFormer
   plus a convolutional time branch) lost too much (−30 dB) in 16-bit.
+
+## Testing the Neural Engine on your Mac (`ane_probe.py`)
+
+`ane_probe.py` repeats the Neural Engine test above with any BS-RoFormer or Mel-Band RoFormer
+checkpoint: it converts the first time transformer and the first band transformer to Core ML (16-bit),
+times them on the Neural Engine and on the GPU through Core ML, times the same layers in MLX 16-bit, and
+prints how far each result is from 32-bit PyTorch. Keep it in the same folder as `run_bs_roformer_mlx.py`.
+
+```bash
+pip install coremltools
+python ane_probe.py bs_6stem_fixed_config.yaml bs_6stem_fixed.ckpt
+```
+
+The first Neural Engine load compiles each layer (on the M1: 28 s and 93 s). The last lines compare the
+three ways per chunk, scaled to all layers of the model. Requires macOS 15.
 
 ## macOS note
 
