@@ -138,7 +138,10 @@ or keep `--batch-size 1`.
   MLX 16-bit. Time transformer: Neural Engine 0.457 s vs MLX 16-bit 0.194 s per chunk; band
   transformer: 0.112 s vs 0.113 s. Also
   less precise (−51 dB vs −68 dB). Newer chips (M2–M4) have much faster Neural Engines, so this may be
-  different there.
+  different there. **If you have an M2, M3 or M4 Mac, this is worth testing:** time one RoFormer
+  transformer layer on the Neural Engine against MLX 16-bit (as described above). If the Neural
+  Engine is clearly faster on your chip, a Neural Engine version (as in fast-melroformer) could pay off;
+  results are welcome as an issue or pull request.
 - **Folding the attention gates into the q/k/v matrix product:** same output, no speed gain
   (`mx.compile` already merges those steps).
 - **16-bit is fine for RoFormers but not for every model:** a hybrid drum separation model (RoFormer
