@@ -10,6 +10,9 @@ Mac GPU (MPS)**, and **about 2x faster with `--half`**, with the same results.
 
 No model weights are included: download the checkpoints and their yml files from the model authors.
 
+See also: [mlx-stem-fission-MAC](https://github.com/Mr-Negative/mlx-stem-fission-MAC), my MLX port of Meta's
+Stem Fission (vocals, drums, bass and other), which uses the same speed ideas.
+
 ## Requirements
 
 - A Mac with Apple Silicon (M1 or newer), macOS 14 or newer (tested on macOS 15)
