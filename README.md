@@ -192,6 +192,13 @@ pip install pytest
 python -m pytest
 ```
 
+`check_song.py` does a similar check with a real checkpoint on 30 seconds of a real song, and saves the
+stems so you can listen to them. `--old` also compares them with an older version of the script.
+
+```bash
+python check_song.py model.yaml model.ckpt song.flac --half --old old_version.py
+```
+
 ## macOS note
 
 There are reports that macOS 26 (Tahoe) has an M1-specific bug in Apple's GPU attention kernel that
