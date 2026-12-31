@@ -172,7 +172,7 @@ three ways per chunk, scaled to all layers of the model. Requires macOS 15.
 
 `run_bs_roformer_mlx.py` handles one chunk at a time, so the GPU waits while the CPU does the STFT and
 inverse STFT. `async_probe.py` measures what overlapping the two (with `mx.async_eval`) would gain on your
-Mac, and checks that the output stays the same. It uses noise as input and writes no files.
+Mac and how much more memory it needs, and checks that the output stays the same. It uses noise as input and writes no files.
 
 ```bash
 python async_probe.py model.yaml model.ckpt --half

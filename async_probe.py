@@ -4,7 +4,7 @@ async_probe.py - does overlapping CPU and GPU work make RoFormer separation fast
 run_bs_roformer_mlx.py handles one chunk at a time: STFT (CPU), network (GPU), inverse STFT (CPU), so the
 GPU waits during the CPU steps. This script times that against an overlapped version, which starts the
 next chunk on the GPU with mx.async_eval and finishes the previous chunk on the CPU meanwhile.
-It also checks that both give the same output. The input is noise; no files are written.
+It also compares the peak MLX memory and checks that both give the same output. The input is noise; no files are written.
 
 Usage (in the same folder as run_bs_roformer_mlx.py):
     python async_probe.py model.yaml model.ckpt [--half] [--chunks 6] [--repeats 3]
@@ -64,19 +64,27 @@ def main():
 
     versions = [("one at a time", run_sequential), ("overlapped", run_async)]
     times = {name: [] for name, _ in versions}
+    peaks = {name: 0 for name, _ in versions}
     outputs = {}
     for repeat in range(args.repeats):
         # swap the order every time, so a Mac that gets warm doesn't favour one version
         for name, run in versions if repeat % 2 == 0 else versions[::-1]:
+            mx.reset_peak_memory()
             started = time.perf_counter()
             outputs[name] = run(model, chunks)
             times[name].append((time.perf_counter() - started) / args.chunks)
+            peaks[name] = max(peaks[name], mx.get_peak_memory())
 
     print(f"\nTime per chunk, median of {args.repeats} runs with {args.chunks} chunks:")
     for name, values in times.items():
         print(f"  {name:14s} {statistics.median(values):6.3f} s  (from {min(values):.3f} to {max(values):.3f})")
     before, after = (statistics.median(times[name]) for name, _ in versions)
     print(f"  overlapped is {before / after:.2f}x as fast")
+    print("Peak MLX memory (model weights included, the CPU's STFT arrays not):")
+    for name, peak in peaks.items():
+        print(f"  {name:14s} {peak / 1e6:7.0f} MB")
+    extra = peaks["overlapped"] - peaks["one at a time"]
+    print(f"  overlapped needs {extra / 1e6:+.0f} MB")
     difference = max(np.abs(a - b).max() for a, b in zip(*outputs.values()))
     print(f"Largest difference between the outputs: {difference:.1e} (should be about 0)")
 
