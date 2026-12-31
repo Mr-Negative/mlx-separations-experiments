@@ -144,6 +144,11 @@ or keep `--batch-size 1`.
   may be different there. **If you have an M2 or newer Mac, this is worth testing** with `ane_probe.py`
   (see below). If the Neural Engine is clearly faster on your chip, a Neural Engine version (as in
   fast-melroformer) could pay off; results are welcome as an issue or pull request.
+- **Overlapping CPU and GPU work (`mx.async_eval`):** starting the next chunk on the GPU while the CPU does the
+  inverse STFT of the previous one. Measured on **BS-RoFormer SW 6 stems** with `--half`, 6 chunks, 3 runs each:
+  4.28 s vs 4.34 s per chunk, only about 1.5% faster (two earlier, noisier tests: 1.03x and 1.07x). The
+  output was identical, but peak MLX memory rose from 1653 MB to 1766 MB, and to 2216 MB in one test. Not
+  worth the extra memory and code, so the script still handles one chunk at a time.
 - **Folding the attention gates into the q/k/v matrix product:** same output, no speed gain
   (`mx.compile` already merges those steps).
 - **16-bit is fine for RoFormers but not for every model:** a hybrid drum separation model (RoFormer
