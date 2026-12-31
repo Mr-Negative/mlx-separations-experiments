@@ -204,6 +204,9 @@ def main():
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--time-slice", type=int, default=4, help="bands per Core ML call in the time transformer")
     parser.add_argument("--band-slice", type=int, default=128, help="frames per Core ML call in the band transformer")
+    parser.add_argument("--trust-checkpoint", action="store_true",
+                        help="load checkpoints that store Python objects besides the weights; this can run code "
+                             "from the file, so only use it for files you trust")
     args = parser.parse_args()
 
     import coremltools as ct
@@ -218,8 +221,8 @@ def main():
     print(f"{'Mel-Band' if mel else 'BS'}-RoFormer, chunk: {frames} frames x {bands} bands, dim {dim}, "
           f"{c['depth']} layers")
 
-    state = load_checkpoint_state(args.checkpoint)
-    mlx_model = build_from_config(c, args.checkpoint, compile=True, half=True)
+    state = load_checkpoint_state(args.checkpoint, args.trust_checkpoint)
+    mlx_model = build_from_config(c, args.checkpoint, compile=True, half=True, trust=args.trust_checkpoint)
     tests = [
         ("time transformer", load_transformer(state, "layers.0.0.", dim, c.get("time_transformer_depth", 2),
                                               heads, dim_head, mel),

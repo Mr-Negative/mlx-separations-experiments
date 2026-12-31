@@ -16,6 +16,7 @@ Requires: Apple Silicon Mac, Python 3.10+, pip install mlx torch numpy soundfile
 
 import argparse
 import math
+import pickle
 import time
 from pathlib import Path
 
@@ -97,13 +98,22 @@ def load_yaml(path: str) -> dict:
         return yaml.load(config_file, Loader=Loader)
 
 
-def load_checkpoint_state(path: str) -> dict:
-    """Loads an MSST checkpoint and returns a plain state dict."""
+def load_checkpoint_state(path: str, trust: bool = False) -> dict:
+    """
+    Loads an MSST checkpoint and returns a plain state dict.
+    trust: allow checkpoints that store extra Python objects. Loading those can run any code the file
+    contains, so it is never done unless asked for.
+    """
     try:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    except Exception:
-        # some checkpoints store extra Python objects; only do this with files you trust
-        print("Note: checkpoint needs full unpickling (weights_only=False)")
+    except pickle.UnpicklingError as error:
+        if not trust:
+            raise SystemExit(
+                f"{path} can't be loaded safely: it is damaged, or it stores Python objects besides the weights.\n"
+                "Loading such objects can run any code the file contains. If you trust where the file came from, "
+                f"add --trust-checkpoint.\n\nDetails: {error}"
+            ) from None
+        print("Note: loading the checkpoint with full unpickling (--trust-checkpoint)")
         checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     for key in ("state_dict", "state", "model", "model_state_dict"):
         if isinstance(checkpoint, dict) and isinstance(checkpoint.get(key), dict):
@@ -475,10 +485,10 @@ class RoformerMLX:
             masks = (summed * self.inverse_counts[:, None]).reshape(batch_, stems, frames_, -1)
         return masks
 
-    def forward(self, audio):
-        """audio: numpy [b, channels, samples] -> stems numpy [b, stems, channels, samples]."""
+    def prepare(self, audio):
+        """CPU, before the network: numpy [b, channels, samples] -> (network input, STFT for finish())."""
         audio = np.ascontiguousarray(audio, dtype=np.float32)
-        batch, channels, samples = audio.shape
+        batch, channels, _ = audio.shape
         if channels != self.audio_channels:
             raise ValueError(f"model expects {self.audio_channels} channel(s), got {channels}")
         spec = stft(audio, self.n_fft, self.hop, self.window)  # [b, s, f, t]
@@ -489,15 +499,21 @@ class RoformerMLX:
         ri = ri.reshape(batch, frames, freqs * channels, 2)
         if self.mel:
             ri = ri[:, :, self.indices]  # band bins, overlapping
-        features = mx.array(np.ascontiguousarray(ri.reshape(batch, frames, -1)))
+        return mx.array(np.ascontiguousarray(ri.reshape(batch, frames, -1))), spec
 
+    def run_network(self, features):
+        """GPU: network input -> masks. MLX is lazy: the work starts when the masks are evaluated."""
         network = self.network
         if self.use_compile:
             if "network" not in self._compiled:
                 self._compiled["network"] = mx.compile(self.network)
             network = self._compiled["network"]
-        masks = np.array(network(features))  # [b, n, t, (f s) * 2]
+        return network(features)
 
+    def finish(self, masks, spec, samples):
+        """CPU, after the network: applies the masks to the STFT -> stems numpy [b, stems, channels, samples]."""
+        batch, channels, freqs, frames = spec.shape
+        masks = np.array(masks)  # [b, n, t, (f s) * 2]; waits for the GPU
         masks = masks.reshape(batch, self.num_stems, frames, freqs, channels, 2)
         masks = masks[..., 0] + 1j * masks[..., 1]  # [b, n, t, f, s]
         stem_spec = spec.transpose(0, 3, 2, 1)[:, None] * masks  # [b, n, t, f, s]
@@ -507,6 +523,11 @@ class RoformerMLX:
         if self.normalized:
             stem_spec = stem_spec * np.float32(self.n_fft**0.5)
         return istft(stem_spec, self.n_fft, self.hop, self.window, samples)
+
+    def forward(self, audio):
+        """audio: numpy [b, channels, samples] -> stems numpy [b, stems, channels, samples]."""
+        features, spec = self.prepare(audio)
+        return self.finish(self.run_network(features), spec, audio.shape[-1])
 
     def separate(self, audio, mode=None):
         """Same as BSRoformer.separate: [b, channels, samples] -> [b, stems, channels, samples] (numpy)."""
@@ -518,12 +539,12 @@ class RoformerMLX:
 
 
 def build_from_config(model_config: dict, checkpoint_path: str, model_type: str | None = None,
-                      compile: bool = True, half: bool = False) -> RoformerMLX:
+                      compile: bool = True, half: bool = False, trust: bool = False) -> RoformerMLX:
     """Builds the MLX model from the yml's model section and loads the checkpoint."""
 
     model = RoformerMLX(model_config, model_type, compile=compile, half=half)
     print(f"Model: {model.model_type} (MLX{', compiled' if compile else ''}{', 16-bit' if half else ''})")
-    model.load_state_dict(load_checkpoint_state(checkpoint_path))
+    model.load_state_dict(load_checkpoint_state(checkpoint_path, trust))
     return model
 
 
@@ -566,7 +587,8 @@ def separate(model, audio: torch.Tensor, chunk_size: int, num_overlap: int, mode
     """
     channels, length = audio.shape
     step = chunk_size // num_overlap
-    fade = chunk_size // 10
+    # without overlap there is nothing to blend with, and a fade down to 0 would silence the seam samples
+    fade = chunk_size // 10 if num_overlap > 1 else 0
     border = chunk_size - step
 
     # window with fade in/out for blending chunks
@@ -638,6 +660,7 @@ def separate_with_shifts(model, audio: torch.Tensor, chunk_size: int, num_overla
     Shift trick from Demucs / UVR: run the whole separation several times, each time with the
     audio starting at a different offset (0 .. max_shift samples), so chunk boundaries and the
     model's frame grid land in different places. The results are shifted back and averaged.
+    offset moves the chunk grid of every pass, as in separate().
     """
     if shifts <= 1:
         return separate(model, audio, chunk_size, num_overlap, mode, device, batch_size=batch_size, offset=offset)
@@ -645,14 +668,14 @@ def separate_with_shifts(model, audio: torch.Tensor, chunk_size: int, num_overla
     length = audio.shape[-1]
     padded = torch.nn.functional.pad(audio, (max_shift, max_shift))
     # evenly spread offsets (deterministic, so runs are repeatable)
-    offsets = [round(index * max_shift / shifts) for index in range(shifts)]
+    shift_samples = [round(index * max_shift / shifts) for index in range(shifts)]
     total = None
-    for index, offset in enumerate(offsets, 1):
-        shifted = padded[:, offset:]
+    for index, shift in enumerate(shift_samples, 1):
+        shifted = padded[:, shift:]
         stems = separate(model, shifted, chunk_size, num_overlap, mode, device,
                          label=f"Shift {index}/{shifts} ", batch_size=batch_size, offset=offset)
-        # sample j of the input sits at max_shift - offset + j in the shifted signal
-        start = max_shift - offset
+        # sample j of the input sits at max_shift - shift + j in the shifted signal
+        start = max_shift - shift
         aligned = stems[..., start : start + length]
         total = aligned if total is None else total + aligned
     return total / shifts
@@ -703,6 +726,61 @@ def keep_only_stems(model, stem_names, wanted, parser):
     return [stem_names[index] for index in indices], "rest"
 
 
+def plan_folder(input_path: Path, output_root: Path | None, names: list, recursive: bool = True):
+    """
+    Finds the audio files of a folder and decides where their outputs go.
+    Returns ([(audio file, output folder, output name without _<stem>.wav)], [skipped earlier outputs]).
+    """
+    found = sorted(
+        path for path in input_path.glob("**/*" if recursive else "*")
+        if path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS and not path.name.startswith(".")
+    )
+
+    def with_extension(path: Path) -> str:
+        return f"{path.stem}_{path.suffix[1:].lower()}"
+
+    # names are compared in lower case: macOS file systems usually ignore case
+    same_stem = {}
+    for path in found:
+        same_stem.setdefault((path.parent, path.stem.lower()), []).append(path)
+    bases = set(same_stem) | {(path.parent, with_extension(path).lower()) for path in found}
+
+    # an output folder inside the input folder holds outputs only
+    root = output_root.resolve() if output_root is not None else None
+    separate_root = root if root is not None and input_path.resolve() in root.parents else None
+
+    def is_own_output(path: Path) -> bool:
+        # outputs saved next to the inputs must not be processed again on the next run. The name alone
+        # is not enough ("backing_vocals.wav" can be an input): the file it was made from must be there too
+        if separate_root is not None and separate_root in path.resolve().parents:
+            return True
+        stem = path.stem.lower()
+        return path.suffix.lower() == ".wav" and any(
+            stem.endswith(f"_{name.lower()}") and (path.parent, stem[: -len(name) - 1]) in bases for name in names
+        )
+
+    skipped = [path for path in found if is_own_output(path)]
+    jobs = []
+    for path in found:
+        if path in skipped:
+            continue
+        # song.wav and song.flac would write the same files, so they keep their extension in the name
+        base = with_extension(path) if len(same_stem[path.parent, path.stem.lower()]) > 1 else path.stem
+        output_dir = path.parent if output_root is None else output_root / path.parent.relative_to(input_path)
+        jobs.append((path, output_dir, base))
+    return jobs, skipped
+
+
+def save_audio(path: Path, audio: torch.Tensor, sample_rate: int, subtype: str):
+    """Saves [channels, samples] as WAV; warns if the PCM formats cut off peaks above full scale."""
+    peak = audio.abs().max().item() if audio.numel() else 0.0
+    sf.write(path, audio.numpy().T, sample_rate, subtype=subtype)
+    print(f"Saved {path}")
+    if subtype != "FLOAT" and peak > 1.0:
+        print(f"WARNING: {path.name} is clipped, its peak is {20 * math.log10(peak):+.1f} dB over full scale "
+              "(use --format float to keep it intact)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="BS-RoFormer / Mel-Band RoFormer separation in MLX (Apple Silicon)")
     parser.add_argument("config", help="model yml (MSST format)")
@@ -732,6 +810,9 @@ def main():
                         help="convert outputs back to the input's sample rate (default: keep the model's rate)")
     parser.add_argument("--model-type", choices=["bs_roformer", "mel_band_roformer"], default=None,
                         help="architecture (default: detected from the yml)")
+    parser.add_argument("--trust-checkpoint", action="store_true",
+                        help="load checkpoints that store Python objects besides the weights; this can run code "
+                             "from the file, so only use it for files you trust")
     parser.add_argument("--no-recursive", action="store_true", help="folder input: don't look into subfolders")
     parser.add_argument("--overwrite", action="store_true", help="folder input: redo files that already have outputs")
     args = parser.parse_args()
@@ -747,7 +828,8 @@ def main():
     device = torch.device("cpu")
     print(f"Device: MLX ({mx.default_device()})" + (", not compiled" if args.no_compile else ", compiled"))
     model = MLXSeparator(build_from_config(config["model"], args.checkpoint, args.model_type,
-                                           compile=not args.no_compile, half=args.half))
+                                           compile=not args.no_compile, half=args.half,
+                                           trust=args.trust_checkpoint))
     stem_names, remainder_name = output_names(config, model.num_stems)
     if args.stems:
         stem_names, remainder_name = keep_only_stems(model, stem_names, args.stems, parser)
@@ -782,7 +864,7 @@ def main():
 
     totals = {"elapsed": 0.0, "audio": 0.0, "files": 0}
 
-    def process_file(audio_path: Path, output_dir: Path):
+    def process_file(audio_path: Path, output_dir: Path, base: str):
         started = time.time()
         original, original_rate = read_stereo(str(audio_path))
         audio = original
@@ -803,9 +885,7 @@ def main():
             outputs.append(reference - stems.sum(dim=0))
         output_dir.mkdir(parents=True, exist_ok=True)
         for name, stem_audio in zip(names, outputs):
-            output_path = output_dir / f"{audio_path.stem}_{name}.wav"
-            sf.write(output_path, stem_audio.numpy().T, output_rate, subtype=subtype)
-            print(f"Saved {output_path}")
+            save_audio(output_dir / f"{base}_{name}.wav", stem_audio, output_rate, subtype)
         elapsed = time.time() - started
         audio_seconds = original.shape[-1] / original_rate
         totals["elapsed"] += elapsed
@@ -816,36 +896,27 @@ def main():
     input_path = Path(args.audio)
     output_root = Path(args.output_dir) if args.output_dir else None
     if not input_path.is_dir():
-        process_file(input_path, output_root or input_path.parent)
+        process_file(input_path, output_root or input_path.parent, input_path.stem)
         return
 
-    def is_own_output(path: Path) -> bool:
-        # outputs saved next to the inputs must not be processed again on the next run
-        if output_root is not None and output_root.resolve() in path.resolve().parents:
-            return True
-        return any(path.stem.endswith(f"_{name}") for name in names)
-
-    pattern = "*" if args.no_recursive else "**/*"
-    files = sorted(
-        path for path in input_path.glob(pattern)
-        if path.is_file() and path.suffix.lower() in AUDIO_EXTENSIONS and not path.name.startswith(".")
-        and not is_own_output(path)
-    )
-    if not files:
+    jobs, skipped = plan_folder(input_path, output_root, names, recursive=not args.no_recursive)
+    if skipped:
+        print(f"\nSkipping {len(skipped)} file(s) that look like outputs of an earlier run:")
+        for path in skipped[:10]:
+            print(f"  {path.relative_to(input_path)}")
+        if len(skipped) > 10:
+            print(f"  ... and {len(skipped) - 10} more")
+    if not jobs:
         raise SystemExit(f"No audio files found in {input_path}")
 
     failed = []
-    for number, audio_path in enumerate(files, 1):
-        if output_root is None:
-            output_dir = audio_path.parent
-        else:
-            output_dir = output_root / audio_path.parent.relative_to(input_path)
-        print(f"\n[{number}/{len(files)}] {audio_path.relative_to(input_path)}")
-        if not args.overwrite and all((output_dir / f"{audio_path.stem}_{name}.wav").exists() for name in names):
+    for number, (audio_path, output_dir, base) in enumerate(jobs, 1):
+        print(f"\n[{number}/{len(jobs)}] {audio_path.relative_to(input_path)}")
+        if not args.overwrite and all((output_dir / f"{base}_{name}.wav").exists() for name in names):
             print("Already done, skipping (use --overwrite to redo)")
             continue
         try:
-            process_file(audio_path, output_dir)
+            process_file(audio_path, output_dir, base)
         except Exception as error:  # one bad file should not stop the batch
             print(f"FAILED: {error}")
             failed.append((audio_path, error))

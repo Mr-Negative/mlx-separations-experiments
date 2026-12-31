@@ -48,6 +48,9 @@ python run_bs_roformer_mlx.py model.yaml model.ckpt "My Folder" "My Folder/separ
 ```
 
 Outputs are saved next to each input file as `<input>_<stem>.wav` unless an output folder is given.
+In a folder with both `song.wav` and `song.flac`, the outputs are named `song_wav_<stem>.wav` and
+`song_flac_<stem>.wav`. Files that look like outputs of an earlier run (`song_vocals.wav` next to
+`song.wav`) are skipped and listed.
 For single-stem models the remainder (input minus the stem) is saved too.
 Paths with spaces go in quotes, without backslashes.
 
@@ -65,9 +68,10 @@ Paths with spaces go in quotes, without backslashes.
 | `--shifts N` | Average N runs with shifted start positions, like Demucs/UVR "shifts" (N times slower). |
 | `--offset 0.25c` / `--offset 2` | Move the chunk grid by a fraction of a chunk or by seconds (for combining versions, e.g. min-spec). Output names get an `_offset…s` suffix. |
 | `--batch-size N` | Chunks processed at once: same result, more memory. No speed gain measured on an M1. |
-| `--format float\|24\|16` | Output format: 32-bit float WAV (default), 24-bit or 16-bit PCM. |
+| `--format float\|24\|16` | Output format: 32-bit float WAV (default), 24-bit or 16-bit PCM. PCM cuts off peaks above full scale; the script warns when that happens. |
 | `--resample-back` | Save at the input's sample rate (default: the model's rate, usually 44.1 kHz). |
 | `--model-type` | `bs_roformer` or `mel_band_roformer` (default: detected from the yml). |
+| `--trust-checkpoint` | Load a checkpoint that stores Python objects besides the weights. This can run code from the file, so only use it for files you trust. Without it, the script stops with a message. |
 | `--no-recursive`, `--overwrite` | Folder input: don't look into subfolders / redo files that already have outputs. |
 
 ## Speed
@@ -163,6 +167,25 @@ python ane_probe.py bs_6stem_fixed_config.yaml bs_6stem_fixed.ckpt
 
 The first Neural Engine load compiles each layer (on the M1: 28 s and 93 s). The last lines compare the
 three ways per chunk, scaled to all layers of the model. Requires macOS 15.
+
+## Testing async evaluation (`async_probe.py`)
+
+`run_bs_roformer_mlx.py` handles one chunk at a time, so the GPU waits while the CPU does the STFT and
+inverse STFT. `async_probe.py` measures what overlapping the two (with `mx.async_eval`) would gain on your
+Mac, and checks that the output stays the same. It uses noise as input and writes no files.
+
+```bash
+python async_probe.py model.yaml model.ckpt --half
+```
+
+## Tests
+
+The tests use tiny random models, so no checkpoints are needed. They also run on Linux (`pip install "mlx[cpu]"`).
+
+```bash
+pip install pytest
+python -m pytest
+```
 
 ## macOS note
 
